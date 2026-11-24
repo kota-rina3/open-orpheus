@@ -32,6 +32,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Setup pnpm
@@ -48,6 +49,12 @@ jobs:
 
       - name: Check formatting
         run: pnpm format:check
+
+      - name: Build plugin API
+        run: pnpm build:plugin-api
+
+      - name: Type-check built-in plugins
+        run: pnpm check:plugins
 
       - name: Run Oxlint
         run: pnpm lint:oxlint
@@ -72,6 +79,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Resolve pinned Rust version
