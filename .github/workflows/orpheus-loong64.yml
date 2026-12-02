@@ -1,7 +1,34 @@
 # ============================================================================
-# open-orpheus 龙芯 (loong64 / LoongArch) 编译流水线 —— v3: 宿主机交叉编译方案
+# open-orpheus 龙芯 (loong64 / LoongArch) 编译流水线 —— v4
+#   对齐上游 YUCLing/open-orpheus v0.21.0 (d0b7801, 2026-12-02)
 # 目标系统: deepin 25 (crimson) | Electron: darkyzhou 移植版（以 env.ELECTRON_VERSION 为准）
 # ============================================================================
+#
+# 【v4 相对 v3 的上游同步点】
+#   * 上游 devDependencies 已把 electron 提到 45.5.0, 但 darkyzhou/electron-loong64
+#     目前最高只到 v43.7.7 —— 没有 45 线 loong64 二进制。因此这里钉 43.7.7
+#     (43 线最新), 而不是跟着 package.json 走。若镜像后续放出 45.x, 只改
+#     env.ELECTRON_VERSION 即可(步骤 3 会覆盖 package.json 的钉版)。
+#   * 根 Cargo.toml 现在是工作区(resolver=3), 交叉编译产物落在**工作区根**
+#     target/, v3 里 modules/<m>/target/... 取产物的写法会失效 —— 步骤 4 改成
+#     用 cargo metadata 查 target_directory, 上游以后再调布局也不会错位。
+#   * 上游把 freetype-sys 用 [patch.crates-io] 换成了自家 fork
+#     (github.com/open-orpheus/freetype-sys), 该 fork 已用 DEP_Z_INCLUDE 解决
+#     libpng 找 zlib 头的问题, 并在 ui/Cargo.toml 里直接声明
+#     freetype-sys{bundled} + libz-sys{static} —— 于是 v3 里“补 zlib 头文件”
+#     (旧步骤 3.7) 整体作废; 但 fork 的 build.rs 仍发动态 -lz, 也不编 libpng 的
+#     loongarch LSX 源文件, 所以静态化与 LSX 补编两步(v3 的 3.8/3.9)继续保留,
+#     只是源目录从 ~/.cargo/registry 变成了 ~/.cargo/git/checkouts。
+#   * 仓库新增 git submodule packages/plugin-builtin-example-plugin(内置插件示例),
+#     打包含义上必须 recursive 检出, 否则 pnpm 装完缺一个工作区包、
+#     forge 的 BuiltinPluginsPlugin 装出来的 builtin-plugins 也不全。
+#   * 新增模块 nowplaying(macOS) 与 sys-win32(Windows), 在 Linux 上由
+#     package.json 的 "os" 字段自动跳过, 交叉编译清单无需变动。
+#   * 上游 CI 的构建序列是 build:modules -> build:plugin-api -> make,
+#     其中 build:plugin-api 是 gui 构建的类型来源, 本流水线同步补上。
+#   * Rust 工具链上游已钉死(tools/config/toolchain.ts 的 RUST_VERSION),
+#     这里改为现场解析, 与上游一致; wasm-bindgen-cli 版本也改从根 Cargo.toml 的
+#     [workspace.dependencies] 解析(上游 build.yml 的做法), 不再猜 Cargo.lock。
 #
 # 【为何不再在 QEMU 容器里构建】
 #   之前在 QEMU 模拟的 deepin-loong64 容器内直接构建, 卡在 rolldown /
@@ -20,22 +47,26 @@
 #       (只验证原生模块加载, 不涉及 SIMD, V8 无碍)。
 #
 # 【关键事实 / 需知】
-#   1. 项目 pin 了 electron@43.3.0, 但 loong64 移植(darkyzhou/electron-loong64)
-#      必须从 darkyzhou 镜像拉取 loong64 二进制(项目原为 43.3.0, 镜像可能有滞后)。
+#   1. 上游 package.json 钉 electron@45.5.0, 但 darkyzhou/electron-loong64 目前最新
+#      只到 v43.7.7, 没有 45 线 loong64 二进制, 所以这里钉 43.7.7 由步骤 3 覆盖。
+#      镜像一放出 45.x, 只改 env.ELECTRON_VERSION 即可。
 #   2. @electron/packager 官方架构白名单不含 loong64; 只有当
 #      packagerConfig.download.mirrorOptions 存在时才跳过校验。注意 customDir
 #      必须是 "v${ELECTRON_VERSION}"(release 目录带 v 前缀, @electron/get 默认目录不带)。
 #      该 release 同时提供 SHASUMS256.txt, 可用远程校验。
-#   3. napi 模块(database/dbus/window)与 music-tag-native 均为纯 Rust 或
+#   3. napi 模块(database/dbus/ui/av3a/window)与 music-tag-native 均为纯 Rust 或
 #      带内嵌 C(database 的 rusqlite bundled sqlite, 由 zig cc 交叉编译),
 #      用 cargo-zigbuild 交叉编译。产物放 <模块>/<name>.linux-loong64-gnu.node,
 #      napi 生成的 index.js loader 自带 loong64 分支且优先加载本地文件,
-#      无需任何 loader 改造。
+#      无需任何 loader 改造。nowplaying(macOS)/sys-win32(Windows) 的 package.json
+#      带 "os" 字段, 在 Linux 上不参与构建。
 #   4. glibc 下限锁定 2.36(loong64 主线 glibc 的最低版本), deepin 25 满足;
 #      交叉产物也兼容其他 glibc >= 2.36 的 loong64 发行版。
-#   5. lifecycle 模块(tsdown 打包纯 JS)与 audio-effect(wasm-bindgen 产出纯
-#      WASM)在宿主机原生构建即可, 产物架构无关; ui / av3a 是 napi-rs 项目(与
-#      database/dbus/window 同类), 在步骤 4 一起交叉编译。
+#   5. audio-effect(wasm-bindgen 产出纯 WASM)在宿主机原生构建即可, 产物架构
+#      无关; ui / av3a 是 napi-rs 项目(与 database/dbus/window 同类), 在步骤 4
+#      一起交叉编译。lifecycle 模块已被上游删除(commit 57e24f4 "refactor: app
+#      lifecycle management", 逻辑收进主进程), build:modules 现在只按 modules/*
+#      逐个发现并按 napi / 非 napi 分层调度。
 #   6. music-tag-native 源码在 github.com/subframe7536/music-tag-native,
 #      按 npm 实际安装版本取对应 tag 交叉编译, .node 放进 pnpm 虚拟 store
 #      里的真实目录(经 require.resolve 定位)。
@@ -53,28 +84,28 @@
 #   10. 已知风险: Electron 42 与 43 之间的 API 差异可能需要少量代码适配。
 #  11. 若 @electron/get 校验 SHASUMS 失败, 可在注入的 download 配置里加
 #      unsafelyDisableChecksums: true(该 release 页面附有 sha256 可人工核对)。
-#  12. font-kit(ui 模块)在 Linux 上硬依赖 freetype-sys(non-optional), 它的
-#      build.rs 用 pkg-config 找 freetype2, 交叉编译直接报 "pkg-config has not
-#      been configured to support cross-compilation"; 打开 freetype-sys 的
-#      bundled 特性即可(包内自带 freetype + libpng 源码, 交给 cc->zig 编译),
-#      不需要目标平台 sysroot, 也不抬高 glibc 2.36 下限。见步骤 3.6。
-#  13. freetype-sys 的 bundled 分支编译 libpng 时, 用的是 build.rs 里写死的
-#      **相对** include "libz-sys/src/zlib"; 上游仓库中 libz-sys 是 git
-#      submodule(.gitmodules 可查), 而 submodule 内容不会随 crate 发布, 所以
-#      crates.io 版里这个目录并不存在 —— libpng/pngstruct.h 的
-#      #include "zlib.h" 必然 fatal error。该路径相对 build script 的工作目录
-#      (即包根)解析, 所以步骤 3.7 把 libz-sys 真源码里的 zlib 头在包内补回原位,
-#      并额外经 CFLAGS_<target> 注入一份兜底, 全程不改上游文件。
-#  14. freetype-sys 0.23.0 的 build.rs 在 bundled 分支里还写死了
+#  12. font-kit(ui 模块)在 Linux 上硬依赖 freetype-sys(non-optional)。上游自
+#      v0.21.0 起已在 modules/ui/Cargo.toml 里把 freetype-sys{bundled} 与
+#      libz-sys{static} 写成 linux 目标依赖, 并在根 Cargo.toml 用
+#      [patch.crates-io] 换成自家 fork(open-orpheus/freetype-sys@a6b1093,
+#      version 仍是 0.23.0)。也就是说 v3 里"给 ui 加 bundled"这一步现在只是
+#      校验性质; 真正还缺的两处见 14、15。
+#  13. 那个 fork 的 build.rs 已改用 DEP_Z_INCLUDE(由 libz-sys 的
+#      cargo:include 透传)找 zlib 头, 不再依赖仓库里缺失的
+#      libz-sys/src/zlib 相对路径 —— 所以 v3 的"补 zlib 头文件"整步作废。
+#      步骤 3.7 保留一个 fallback: 若哪天 fork 退回旧写法, 仍把 zlib 头补回原位。
+#  14. fork 的 build.rs 在 bundled 分支里仍写死
 #      println!("cargo:rustc-link-lib=z") —— 这是**动态**请求。原生构建能过,
 #      只因为系统自带 /usr/lib/<triple>/libz.so; 交叉编译时 rustc 不会去翻
 #      编译器 sysroot, 只在显式 -L 目录里找 libz.so, 而那里只有 libz-sys 编出
 #      的静态 libz.a, 于是报 "unable to find dynamic system library 'z'"。
 #      步骤 3.8 把这一行改成 static=z, 并置 LIBZ_SYS_STATIC=1 保证 libz.a 存在。
-#  15. freetype-sys 0.23.0 的 build.rs 只给 arm/aarch64 补编了 libpng 的 SIMD
-#      源文件; 而包内 libpng 1.6.44 的 pngpriv.h 在编译器定义 __loongarch_sx
-#      时(zig cc 的 loongarch64 默认 la464, 带 LSX)自动启用 LSX 过滤器,
-#      pngrutil.c 因此引用 png_init_filter_functions_lsx —— 包里明明带着
+#      注意源码位置: freetype-sys 现在是 git 依赖, 落在
+#      ~/.cargo/git/checkouts/freetype-sys-*/<rev>/, 不再是 registry/src。
+#  15. fork 的 build.rs 只给 arm/aarch64 补编了 libpng 的 SIMD 源文件; 而包内
+#      libpng 1.6.44 的 pngpriv.h 在编译器定义 __loongarch_sx 时(zig cc 的
+#      loongarch64 默认 la464, 带 LSX)自动启用 LSX 过滤器, pngrutil.c 因此引用
+#      png_init_filter_functions_lsx —— 包里明明带着
 #      libpng/loongarch/{loongarch_lsx_init.c, filter_lsx_intrinsics.c},
 #      只是 build.rs 忘了编。症状: 运行期 dlopen 报
 #      "undefined symbol: png_init_filter_functions_lsx"(ldd -r 同样可见),
@@ -94,6 +125,15 @@
 #      (报错文本里直接可见 ELF 字节)。安装 pnpm 步骤改用 @pnpm/exe(原生独立
 #      版, 内核直接 exec, node 不参与执行), 且版本号从 package.json 的
 #      packageManager 现场读取, 与仓库钉死的版本永远一致。
+#  18. 仓库带 git submodule(packages/plugin-builtin-example-plugin), 检出必须
+#      recursive: 否则 packages/* 少一个工作区包, forge 打包时的
+#      BuiltinPluginsPlugin(build:plugins -> out/builtin-plugins)也不完整。
+#  19. Rust 工具链上游已钉死: tools/config/toolchain.ts 的 RUST_VERSION(当前
+#      1.100.1)。这里现场解析后安装该版本, 不再用 stable —— 上游的 deb/rpm/
+#      Flatpak 都按这个版本构建, 跟随可避免"本地能过 CI 不能过"。
+#  20. 上游 CI 的构建序列是 build:modules -> build:plugin-api -> make;
+#      build:plugin-api 产出 gui 侧 @open-orpheus/plugin-api 的 dist, 缺了它
+#      渲染进程构建会拿不到类型/入口, 所以本流水线在打包前补这一步。
 
 name: 编译 open-orpheus (loong64 / deepin 25)
 
@@ -101,9 +141,9 @@ on:
   workflow_dispatch:
 
 env:
-  NODE_VERSION: 24.20.0          # loong64 node, 仅用于容器内冒烟测试
-  PNPM_VERSION: 12.9.1           # 与 package.json 的 packageManager 一致(步骤会现场校验)
-  ELECTRON_VERSION: 43.4.1       # darkyzhou 移植版（项目原为 43.3.0）
+  NODE_VERSION: 24.20.0          # loong64 node, 仅用于容器内冒烟测试(满足 engines >=24.17)
+  PNPM_VERSION: 12.23.0          # 与 package.json 的 packageManager 一致(步骤会现场校验)
+  ELECTRON_VERSION: 43.7.7       # darkyzhou loong64 镜像最高 43 线(上游要 45.5.0, 镜像尚无)
   ELECTRON_MIRROR: https://github.com/darkyzhou/electron-loong64/releases/download/
   CROSS_TARGET: loongarch64-unknown-linux-gnu
   # cargo-zigbuild 支持在 target 后追加 glibc 版本下限
@@ -118,6 +158,10 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
+        with:
+          # 仓库带 submodule(packages/plugin-builtin-example-plugin);
+          # 少了它 pnpm 工作区缺包, forge 的 builtin-plugins 也装不全。
+          submodules: recursive
 
       - name: 设置 QEMU（供最终 deepin 容器冒烟测试）
         uses: docker/setup-qemu-action@v3
@@ -150,22 +194,38 @@ jobs:
       # 不向前兼容），因此从仓库根 Cargo.lock 动态解析，而不是硬编码常量。
       - name: 安装 Rust 工具链
         run: |
+          set -euo pipefail
+          # 上游把工具链钉在 tools/config/toolchain.ts(RUST_VERSION), deb/rpm/
+          # Flatpak 全按这个版本构建; 跟随它而不是用 stable, 免得"stable 更新
+          # 之后行为漂移"。解析不到就退回 stable, 但会大声提示。
+          RUST_VERSION=$(sed -n 's/.*RUST_VERSION = "\([^"]*\)".*/\1/p' tools/config/toolchain.ts || true)
+          if [ -z "${RUST_VERSION}" ]; then
+            echo "::warning::未能从 tools/config/toolchain.ts 解析 RUST_VERSION, 回退 stable"
+            RUST_VERSION=stable
+          fi
+          echo "==> Rust 工具链: ${RUST_VERSION}"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain stable
+            | sh -s -- -y --profile minimal --default-toolchain "${RUST_VERSION}"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustc -V
           rustup target add loongarch64-unknown-linux-gnu wasm32-unknown-unknown
 
-      - name: 安装 wasm-bindgen-cli（跟随 Cargo.lock 解析到的版本）
+      - name: 安装 wasm-bindgen-cli（跟随上游 Cargo.toml 的 workspace 钉版）
         run: |
           set -euo pipefail
-          # 从仓库根 Cargo.lock 解析 wasm-bindgen 版本（audio-effect 引用的版本）
-          WB_VERSION=$(awk '
-            /^name = "wasm-bindgen"$/ { flag = 1; next }
-            flag && /^version/ { sub(/^[^"]*"/, ""); sub(/"$/, ""); print; exit }
-          ' Cargo.lock)
+          # v0.21.0 起 wasm-bindgen 在根 Cargo.toml 的 [workspace.dependencies]
+          # 里统一钉版, 上游 CI 就是从这里解析的; 比翻 Cargo.lock 稳(lock 里可能
+          # 有多份 wasm-bindgen 相关包, 取到哪份全看顺序)。
+          WB_VERSION=$(awk '/^wasm-bindgen *=/ { gsub(/"/, "", $3); print $3; exit }' Cargo.toml)
           if [ -z "${WB_VERSION}" ]; then
-            echo "!! Cargo.lock 中未找到 wasm-bindgen 条目"
+            echo "::warning::Cargo.toml 未声明 wasm-bindgen, 回退从 Cargo.lock 解析"
+            WB_VERSION=$(awk '
+              /^name = "wasm-bindgen"$/ { flag = 1; next }
+              flag && /^version/ { sub(/^[^"]*"/, ""); sub(/"$/, ""); print; exit }
+            ' Cargo.lock)
+          fi
+          if [ -z "${WB_VERSION}" ]; then
+            echo "!! 无法确定 wasm-bindgen 版本"
             exit 1
           fi
           echo "==> wasm-bindgen 版本: ${WB_VERSION}"
@@ -188,16 +248,28 @@ jobs:
           # cargo-zigbuild 未实现 --version 参数, 用 --help 验证子命令已注册
           cargo zigbuild --help >/dev/null
 
-      # ---------- 3. Electron 降级 + 安装依赖（宿主机 x64） ----------
+      # ---------- 3. Electron 覆盖版本 + 安装依赖（宿主机 x64） ----------
       # ELECTRON_SKIP_BINARY_DOWNLOAD=1: electron npm 包的 postinstall 不下载
       # x64 二进制（forge 打包时由 @electron/get 从镜像下载 loong64 版）。
       # -w: open-orpheus 是 pnpm 工作区，加到根 package.json 必须显式声明。
-      - name: Electron 降级并安装依赖
+      # 上游钉的是 electron@45.5.0, 镜像还没有 45 线 loong64, 这里覆盖成
+      # env.ELECTRON_VERSION; 同时改 lockfile 的 electron 条目, 故 --no-frozen-lockfile。
+      - name: 覆盖 Electron 版本并安装依赖
         run: |
+          set -euo pipefail
           export ELECTRON_SKIP_BINARY_DOWNLOAD=1
+          UPSTREAM=$(node -p "require('./package.json').devDependencies.electron")
+          if [ "${UPSTREAM}" != "${ELECTRON_VERSION}" ]; then
+            echo "==> 上游钉 ${UPSTREAM}, 本流水线改用 ${ELECTRON_VERSION}(loong64 镜像所及范围)"
+          fi
           pnpm add -D -w "electron@${ELECTRON_VERSION}"
           pnpm install --no-frozen-lockfile
-          echo "==> electron: $(node -p "require(\"electron/package.json\").version")"
+          GOT=$(node -p "require(\"electron/package.json\").version")
+          echo "==> electron: ${GOT}"
+          if [ "${GOT}" != "${ELECTRON_VERSION}" ]; then
+            echo "!! electron 实际版本 ${GOT} 与预期 ${ELECTRON_VERSION} 不一致" >&2
+            exit 1
+          fi
 
       # ---------- 3.5. window 模块 loong64 补丁 ----------
       # sighook 0.10 只支持 x86_64/aarch64, 在 loong64 上直接 compile_error!。
@@ -1039,145 +1111,180 @@ jobs:
           PYEOF
           python3 modules/window/src/linux/proxy/verify-loong64-hook.py \
             modules/window/src/linux/proxy/loong64_hook.rs
-      # ---------- 3.6. ui 模块 freetype-sys 走 bundled(源码)构建 ----------
+
+      # ---------- 3.6. 确认 ui 模块走 freetype-sys bundled(源码)构建 ----------
       # font-kit 在非 Windows/macOS/iOS 平台上是**硬依赖** freetype-sys(不是可选
-      # 依赖), 所以 source-fontconfig-dlopen 并不能把它摘掉; 而 freetype-sys 的
-      # build.rs 用 pkg-config 找 freetype2, 交叉编译时必然报:
+      # 依赖), 而 freetype-sys 的 build.rs 不打 bundled 时用 pkg-config 找
+      # freetype2, 交叉编译时必然报:
       #   pkg-config has not been configured to support cross-compilation
-      # 宿主 x86_64 的 freetype 也无法拿去给 loong64 链接, 所以必须换一条路。
       #
-      # freetype-sys 自带 `bundled` 特性: 包内附了 freetype + libpng 源码, 由 cc
-      # 直接编译成静态库。cargo 的特性是可加的 —— 图里任意一处打开 bundled,
-      # font-kit 那份也会一起走源码构建, 因此无需改动 font-kit 的依赖声明。
-      # 编译链与 database 的 bundled sqlite 完全一致(cc 在没有 CC_<target> 时回退到
-      # RUSTC_LINKER, 也就是 cargo-zigbuild 设好的 zig), 于是: 不需要目标平台
-      # sysroot、不需要 pkg-config, 而且 C 代码同样按 glibc 2.36 编译。
-      - name: 补丁 ui 模块 (freetype-sys bundled 构建)
+      # v0.21.0 起上游已在 modules/ui/Cargo.toml 的 linux 目标依赖里写好
+      #   freetype-sys = { version = "0.23", features = ["bundled"] }
+      #   libz-sys     = { version = "1.1",  features = ["static"] }
+      # 并在根 Cargo.toml 用 [patch.crates-io] 换成自家 fork, 所以这里只做校验:
+      # 上游哪天把这两行删了(或换了别的 font 后端), 立刻大声失败, 而不是等到
+      # 交叉编译阶段去啃 pkg-config 的天书报错。
+      - name: 校验 ui 模块的 freetype-sys bundled 配置
         run: |
           python3 - <<'PYEOF'
           import pathlib
+          import sys
+          import tomllib
 
           ui = pathlib.Path("modules/ui/Cargo.toml")
           s = ui.read_text()
+          doc = tomllib.loads(s)
+          linux = doc.get("target", {}).get("cfg(target_os = \"linux\")", {}).get("dependencies", {})
 
-          if "freetype-sys" in s:
-              print("==> ui/Cargo.toml 已启用 freetype-sys, 跳过")
-              raise SystemExit(0)
-
-          anchor = "[build-dependencies]"
-          if anchor not in s:
-              raise SystemExit("!! ui/Cargo.toml 锚点未找到, 上游结构可能已变化")
-          if "[target.'cfg(target_os = \"linux\")'.dependencies]" in s:
-              raise SystemExit("!! ui/Cargo.toml 已有 linux 目标依赖表, 需手工合并 freetype-sys")
-
-          # 只加在 linux 目标下: 免得 macOS / Windows 上的 ui 构建被迫编译一份 freetype。
-          s = s.replace(
-              anchor,
-              "[target.'cfg(target_os = \"linux\")'.dependencies]\n"
-              "freetype-sys = { version = \"0.23\", features = [\"bundled\"] }\n"
-              "\n" + anchor,
-              1,
-          )
-          ui.write_text(s)
-          print("==> ui/Cargo.toml 已启用 freetype-sys/bundled (不再需要 pkg-config)")
+          ft = linux.get("freetype-sys")
+          z = linux.get("libz-sys")
+          if ft is None:
+              print("!! ui/Cargo.toml 的 linux 依赖里没有 freetype-sys, 交叉编译会去用 pkg-config")
+              sys.exit(1)
+          features = ft.get("features", []) if isinstance(ft, dict) else []
+          if "bundled" not in features:
+              print("!! freetype-sys 未开 bundled 特性: " + repr(ft))
+              sys.exit(1)
+          if z is None:
+              print("!! ui/Cargo.toml 的 linux 依赖里没有 libz-sys(static); freetype-sys 会去找系统 zlib")
+              sys.exit(1)
+          zf = z.get("features", []) if isinstance(z, dict) else []
+          if "static" not in zf:
+              print("::warning::libz-sys 未开 static 特性: " + repr(z))
+          print("==> ui/Cargo.toml 已完成 freetype-sys{bundled} + libz-sys{static} 配置")
           PYEOF
-          python3 -c "import tomllib,pathlib; tomllib.loads(pathlib.Path('modules/ui/Cargo.toml').read_text()); print('==> ui/Cargo.toml 语法 OK')"
-          grep -n "freetype-sys" modules/ui/Cargo.toml
 
-      # ---------- 3.7. 补回 freetype-sys/libpng 需要的 zlib 头文件 ----------
-      # freetype-sys 的 build.rs 在 bundled 分支里编译 libpng 时用的是**写死的
-      # 相对路径** include("libz-sys/src/zlib"): 上游仓库中 libz-sys 是 git
-      # submodule(见 .gitmodules), 而 submodule 内容不会随 crate 发布到
-      # crates.io, 所以下载下来的包里这个目录根本不存在, 于是 libpng 的每个编译
-      # 单元都倒在 libpng/pngstruct.h:30 的 #include "zlib.h" 上:
-      #   libpng/pngstruct.h:30:10: fatal error: 'zlib.h' file not found
+          # 确认 workspace 确实把 freetype-sys 换成了 fork(否则步骤 3.7/3.8 定位
+          # 到的会是 registry 里的 crates.io 原版, zlib 头的旧坑又会回来)。
+          if grep -q "open-orpheus/freetype-sys" Cargo.toml; then
+            grep -n "open-orpheus/freetype-sys" Cargo.toml
+            echo "==> 已确认 freetype-sys 走 open-orpheus fork"
+          else
+            echo "::warning::根 Cargo.toml 未见 [patch.crates-io] freetype-sys fork, 步骤 3.7 会走回退分支"
+          fi
+
+      # ---------- 3.7. 定位 freetype-sys 源码 + (必要时)补回 libpng 的 zlib 头 ----------
+      # 先把依赖拉进 cargo 缓存, 再定位 freetype-sys 的真实源码目录。v0.21.0 起它是
+      # **git 依赖**(根 Cargo.toml 的 [patch.crates-io]), 落在
+      #   ~/.cargo/git/checkouts/freetype-sys-<hash>/<short-rev>/
+      # 而不是 registry/src/freetype-sys-<ver>/。后面 3.8/3.9 两个补丁都改这份源码,
+      # 所以这里定位一次并把结果写进 GITHUB_ENV, 两步复用, 避免各自 glob 出错。
       #
-      # 这个相对路径是按 build script 的工作目录(即 freetype-sys 包根目录)解析的
-      # —— 同一份 build.rs 里 include(".") / include("freetype2/include") 能生效,
-      # 以及 std::fs::copy("libpng/scripts/pnglibconf.h.prebuilt", ...) 能成功,
-      # 都证明工作目录就是包根。所以这里把 libz-sys 真源码里的 zlib 头补回原位:
-      #   (a) 在 freetype-sys 包内重建 libz-sys/src/zlib(回到 build.rs 的原意;
-      #       头文件与真正参与链接的 libz.a 出自同一份源码, 版本必然一致);
-      #   (b) 另外把该目录经 CFLAGS_<target> 注入 —— cc-rs 会把它追加到每一条 C
-      #       编译命令后面(见 cc-rs src/lib.rs:1999 读 CFLAGS_<target>, 2035 追加),
-      #       万一 (a) 的路径形态变了也还能编过。
-      # 两条都幂等, 且对上游 crates.io 包零改动(只在 cargo 缓存目录里补文件)。
-      - name: 补 zlib 头文件 (freetype-sys bundled 的 libpng 依赖)
+      # fork 的 build.rs 已改用 DEP_Z_INCLUDE(libz-sys 的 cargo:include 透传)找
+      # zlib 头, 因此"补头文件"只在旧写法(写死相对路径 libz-sys/src/zlib)时才做。
+      - name: 定位 freetype-sys 源码 (git checkout / registry)
         run: |
           set -euo pipefail
 
-          # 注意: 下面两个 glob 都带 `|| true` —— 开 pipefail 时, 若 ls 没匹配到
-          # 任何东西, 管道非零会让 set -e 在给出人类可读的报错之前就退出。
-          echo "==> 预取依赖 (让 libz-sys 源码落到 cargo registry)"
-          # 步骤 3.6 刚把 freetype-sys(bundled) 写进 ui/Cargo.toml, libz-sys 才会
-          # 出现在依赖图里。fetch 只下载不编译。
+          echo "==> 预取依赖 (让 freetype-sys / libz-sys 源码落到 cargo 缓存)"
           if ! (cd modules/ui && cargo fetch --target "${CROSS_TARGET}"); then
             echo "::warning::cargo fetch --target 失败, 回退为全平台 fetch"
             (cd modules/ui && cargo fetch)
           fi
 
-          ZL=$(ls -d "${HOME}"/.cargo/registry/src/*/libz-sys-*/src/zlib 2>/dev/null | sort -V | tail -1 || true)
-          if [ -z "${ZL}" ] || [ ! -f "${ZL}/zlib.h" ]; then
-            echo "!! 在 cargo registry 里找不到 libz-sys/src/zlib, 无法补 zlib 头" >&2
+          # git 依赖优先: patch.crates-io 生效时 registry 里不会有 freetype-sys。
+          FT=""
+          for d in $(ls -d "${HOME}"/.cargo/git/checkouts/freetype-sys-*/*/ 2>/dev/null || true); do
+            if [ -f "${d}build.rs" ] && [ -d "${d}libpng" ]; then
+              FT="${d}"
+              break
+            fi
+          done
+          if [ -z "${FT}" ]; then
+            echo "==> git checkout 里没找到, 回退到 registry/src"
+            FT=$(ls -d "${HOME}"/.cargo/registry/src/*/freetype-sys-*/ 2>/dev/null | sort -V | tail -1 || true)
+          fi
+          if [ -z "${FT}" ] || [ ! -f "${FT}build.rs" ] || [ ! -d "${FT}libpng" ]; then
+            echo "!! 找不到 freetype-sys 源码目录(build.rs + libpng 缺一不可)" >&2
+            ls -d "${HOME}"/.cargo/git/checkouts/*/ 2>/dev/null | head || true
             ls -d "${HOME}"/.cargo/registry/src/*/ 2>/dev/null | head || true
             exit 1
           fi
-          echo "==> libz-sys 头文件源: ${ZL}"
-          grep -m1 "ZLIB_VERSION" "${ZL}/zlib.h" || true
-
-          FT=$(ls -d "${HOME}"/.cargo/registry/src/*/freetype-sys-*/ 2>/dev/null | sort -V | tail -1 || true)
-          if [ -z "${FT}" ] || [ ! -d "${FT}libpng" ]; then
-            echo "!! 找不到 freetype-sys 源码目录" >&2
-            exit 1
-          fi
           echo "==> freetype-sys 包根: ${FT}"
+          echo "FT_DIR=${FT}" >> "${GITHUB_ENV}"
 
-          # (a) 重建 build.rs 写死的那条相对路径
-          # 用复制而不是软链: 软链在部分环境(权限受限/不支持符号链接)会失败, 而
-          # 这里要的只是"把 submodule 本该有的内容放回去", 复制更稳且无需特权。
-          if [ ! -f "${FT}libz-sys/src/zlib/zlib.h" ]; then
-            mkdir -p "${FT}libz-sys/src"
-            cp -r "${ZL}" "${FT}libz-sys/src/zlib"
+          # build.rs 结构自检: 后面两步的锚点都在这里, 先断言存在, 免得改到一半。
+          grep -q 'include("freetype2/include")' "${FT}build.rs" \
+            || { echo "!! build.rs 不是预期的 bundled 版本(缺 freetype2/include)" >&2; exit 1; }
+
+          if grep -q "DEP_Z_INCLUDE" "${FT}build.rs"; then
+            echo "==> fork 已用 DEP_Z_INCLUDE 取 libpng 的 zlib 头"
+            NEED_HEADERS=0
+          else
+            echo "==> 旧版 build.rs(写死 libz-sys/src/zlib), 需要补回 zlib 头"
+            NEED_HEADERS=1
           fi
-          test -f "${FT}libz-sys/src/zlib/zlib.h"
-          echo "==> 已就位: ${FT}libz-sys/src/zlib -> ${ZL}"
 
-          # (b) 再经 CFLAGS 注入一份, 给 cc-rs 兜底
-          ZINC="${RUNNER_TEMP}/zlib-include"
-          mkdir -p "${ZINC}"
-          cp -f "${ZL}"/*.h "${ZINC}/"
-          test -f "${ZINC}/zlib.h"
-          CFLAGS_VAR="CFLAGS_$(echo "${CROSS_TARGET}" | tr '-' '_')"
-          echo "${CFLAGS_VAR}=-I${ZINC}" >> "${GITHUB_ENV}"
-          echo "==> 已设置 ${CFLAGS_VAR}=-I${ZINC}"
-
-          # 预检: 用 zig 按 build.rs 的原始 include 列表试编一个 libpng 单元,
-          # 在 cargo 崩之前给出明确结论(失败即真失败, 因为它和 build.rs 用同一
-          # 条编译命令; 只是这里的报错更可读)。
-          # zig 可能只在 PATH(步骤 2 的 pip --user), 也可能只能经 python3 -m
-          # ziglang 调用 —— 两种都试, 找不到才跳过。
-          ZIG=()
-          if command -v zig >/dev/null 2>&1; then
-            ZIG=(zig)
-          elif python3 -c "import ziglang" >/dev/null 2>&1; then
-            ZIG=(python3 -m ziglang)
+          # zlib 头来源: 优先 registry 里的 libz-sys 真源码; fork 里那个
+          # libz-sys/ 是 git submodule(cargo 会检出), 作为次选。
+          ZL=$(ls -d "${HOME}"/.cargo/registry/src/*/libz-sys-*/src/zlib 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "${ZL}" ] || [ ! -f "${ZL}/zlib.h" ]; then
+            ZL="${FT}libz-sys/src/zlib"
           fi
-          if [ ${#ZIG[@]} -gt 0 ]; then
-            # build.rs 自己也会做这个 copy; 先做掉, 免得预检误报缺 pnglibconf.h
-            [ -f "${FT}libpng/pnglibconf.h" ] || \
-              cp "${FT}libpng/scripts/pnglibconf.h.prebuilt" "${FT}libpng/pnglibconf.h"
-            ZIG_TARGET=$(echo "${CROSS_TARGET_GLIBC}" | sed 's/-unknown-/-/')
-            if (cd "${FT}" && "${ZIG[@]}" cc -target "${ZIG_TARGET}" -c -O2 -fPIC \
-                  -Ilibpng -Ilibz-sys/src/zlib libpng/png.c -o "${RUNNER_TEMP}/zlib-probe-png.o"); then
-              echo "==> 预检通过: libpng/png.c 可按 build.rs 的 include 列表编译 (${ZIG_TARGET})"
-              # 顺手确认产物是真 loong64 目标文件(e_machine 258 = LoongArch)
-              python3 -c "import struct,sys;b=open(sys.argv[1],'rb').read(20);print('   e_machine=%d (258=LoongArch), 64-bit=%s' % (struct.unpack_from('<H',b,18)[0], b[4]==2))" "${RUNNER_TEMP}/zlib-probe-png.o" || true
-            else
-              echo "!! 预检失败: zlib 头仍未就位" >&2
+          if [ -z "${ZL}" ] || [ ! -f "${ZL}/zlib.h" ]; then
+            if [ "${NEED_HEADERS}" = "1" ]; then
+              echo "!! 找不到 zlib 头(libpng 的 #include \"zlib.h\" 会 fatal error)" >&2
               exit 1
             fi
+            echo "::warning::未找到 zlib 头源, 但 build.rs 走 DEP_Z_INCLUDE, 继续"
+            NEED_HEADERS=0
+            ZL=""
           else
-            echo "::warning::PATH 与 python3 里都没有 zig, 跳过 libpng 试编预检"
+            echo "==> zlib 头来源: ${ZL}"
+          fi
+
+          if [ "${NEED_HEADERS}" = "1" ]; then
+            # (a) 重建 build.rs 写死的那条相对路径(复制而非软链: 无需特权, 更稳)
+            if [ ! -f "${FT}libz-sys/src/zlib/zlib.h" ]; then
+              mkdir -p "${FT}libz-sys/src"
+              cp -r "${ZL}" "${FT}libz-sys/src/zlib"
+            fi
+            test -f "${FT}libz-sys/src/zlib/zlib.h"
+            echo "==> 已就位: ${FT}libz-sys/src/zlib -> ${ZL}"
+          fi
+
+          # (b) 无论走哪条分支, 都把 zlib 头目录经 CFLAGS_<target> 注入一份。
+          # cc-rs 会把它追加到每条 C 编译命令(见 cc-rs 读 CFLAGS_<target> 的逻辑),
+          # 于是即便 freetype2 自己开了 FT_CONFIG_OPTION_USE_ZLIB、而 build.rs 的
+          # include 列表里没有 zlib, 交叉编译(宿主 /usr/include 不可见)也不会倒。
+          if [ -n "${ZL}" ] && [ -f "${ZL}/zlib.h" ]; then
+            ZINC="${RUNNER_TEMP}/zlib-include"
+            mkdir -p "${ZINC}"
+            cp -f "${ZL}"/*.h "${ZINC}/"
+            CFLAGS_VAR="CFLAGS_$(echo "${CROSS_TARGET}" | tr '-' '_')"
+            echo "${CFLAGS_VAR}=-I${ZINC}" >> "${GITHUB_ENV}"
+            echo "==> 已设置 ${CFLAGS_VAR}=-I${ZINC}"
+          fi
+
+          # 预检: 用 zig 按 build.rs 的 include 列表试编一个 libpng 单元, 在 cargo
+          # 崩之前给出明确结论(它和 build.rs 用同一条交叉编译命令, 失败即真失败)。
+          # zig 可能只在 PATH(步骤 2 的 pip --user), 也可能只能经 python3 -m ziglang。
+          if [ -z "${ZL:-}" ] || [ ! -f "${ZL}/zlib.h" ]; then
+            echo "::warning::没有可用的 zlib 头目录, 跳过 libpng 试编预检"
+          else
+            ZIG=()
+            if command -v zig >/dev/null 2>&1; then
+              ZIG=(zig)
+            elif python3 -c "import ziglang" >/dev/null 2>&1; then
+              ZIG=(python3 -m ziglang)
+            fi
+            if [ ${#ZIG[@]} -gt 0 ]; then
+              # build.rs 自己也会做这个 copy; 先做掉, 免得预检误报缺 pnglibconf.h
+              [ -f "${FT}libpng/pnglibconf.h" ] || \
+                cp "${FT}libpng/scripts/pnglibconf.h.prebuilt" "${FT}libpng/pnglibconf.h"
+              ZIG_TARGET=$(echo "${CROSS_TARGET_GLIBC}" | sed 's/-unknown-/-/')
+              if (cd "${FT}" && "${ZIG[@]}" cc -target "${ZIG_TARGET}" -c -O2 -fPIC \
+                    -Ilibpng -I"${ZL}" libpng/png.c -o "${RUNNER_TEMP}/zlib-probe-png.o"); then
+                echo "==> 预检通过: libpng/png.c 可交叉编译 (${ZIG_TARGET})"
+                # 顺手确认产物是真 loong64 目标文件(e_machine 258 = LoongArch)
+                python3 -c "import struct,sys;b=open(sys.argv[1],'rb').read(20);print('   e_machine=%d (258=LoongArch), 64-bit=%s' % (struct.unpack_from('<H',b,18)[0], b[4]==2))" "${RUNNER_TEMP}/zlib-probe-png.o" || true
+              else
+                echo "!! 预检失败: libpng 交叉编译就过不去" >&2
+                exit 1
+              fi
+            else
+              echo "::warning::PATH 与 python3 里都没有 zig, 跳过 libpng 试编预检"
+            fi
           fi
 
       # ---------- 3.8. 把 freetype-sys 的 zlib 链接从"动态"纠正为"静态" ----------
@@ -1210,11 +1317,10 @@ jobs:
           echo "LIBZ_SYS_STATIC=1" >> "${GITHUB_ENV}"
           echo "==> 已设置 LIBZ_SYS_STATIC=1"
 
-          # 注意 glob 带 `|| true`: 开 pipefail 时未匹配的 ls 会让 set -e 在给出
-          # 人类可读的报错之前就退出。
-          FT=$(ls -d "${HOME}"/.cargo/registry/src/*/freetype-sys-*/ 2>/dev/null | sort -V | tail -1 || true)
+          # 源码位置由步骤 3.7 定位(git checkout 或 registry), 不再各自 glob
+          FT="${FT_DIR:-}"
           if [ -z "${FT}" ] || [ ! -f "${FT}build.rs" ]; then
-            echo "!! 找不到 freetype-sys 的 build.rs(步骤 3.7 的 cargo fetch 应先建好 registry)" >&2
+            echo '!! 缺少 FT_DIR(步骤 3.7 应先定位 freetype-sys 源码)' >&2
             exit 1
           fi
           echo "==> freetype-sys build.rs: ${FT}build.rs"
@@ -1251,7 +1357,9 @@ jobs:
             exit 1
           fi
           echo "==> 预检通过: freetype-sys 只发静态 z 链接请求(与 libz-sys 的 static=z 一致)"
-      # libpng 1.6.44 的 pngpriv.h:181 在编译器定义 __loongarch_sx 时自动
+
+      # ---------- 3.9. 补编 freetype-sys 内置 libpng 的 loong64 LSX 源文件 ----------
+      # libpng 1.6.44 的 pngpriv.h 在编译器定义 __loongarch_sx 时自动
       # 打开 LSX 过滤器(zig cc 的 loongarch64 默认 la464), pngrutil.c 因此
       # 引用 png_init_filter_functions_lsx; build.rs 只给 arm 补编了 SIMD
       # 源文件, loongarch 什么都不编 -> dlopen 报 undefined symbol。
@@ -1260,9 +1368,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          FT=$(ls -d "${HOME}"/.cargo/registry/src/*/freetype-sys-*/ 2>/dev/null | sort -V | tail -1 || true)
+          FT="${FT_DIR:-}"
           if [ -z "${FT}" ] || [ ! -f "${FT}build.rs" ]; then
-            echo "!! 找不到 freetype-sys 的 build.rs" >&2
+            echo '!! 缺少 FT_DIR(步骤 3.7 应先定位 freetype-sys 源码)' >&2
             exit 1
           fi
           echo "==> freetype-sys build.rs: ${FT}build.rs"
@@ -1308,10 +1416,16 @@ jobs:
       - name: 交叉编译 Rust napi 模块
         run: |
           set -euo pipefail
+          # Linux 侧的 napi 模块清单; nowplaying(macOS)/sys-win32(Windows) 由
+          # 各自 package.json 的 "os" 字段排除, 不在这里。
           for m in database dbus ui av3a window; do
             echo "==> 交叉编译 @open-orpheus/${m} -> ${CROSS_TARGET_GLIBC}"
             (cd "modules/${m}" && cargo zigbuild --release --target "${CROSS_TARGET_GLIBC}")
-            so=$(ls target/${CROSS_TARGET}/release/lib${m}*.so | head -1)
+            # 工作区成员编译产物落在**工作区根** target/, 不是 modules/<m>/target/;
+            # 用 cargo metadata 问一次, 以后上游改 workspace 布局也不会错位。
+            TARGET_DIR=$(cd "modules/${m}" && cargo metadata --format-version 1 --no-deps \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+            so=$(ls "${TARGET_DIR}/${CROSS_TARGET}/release/lib${m}"*.so | head -1)
             cp "${so}" "modules/${m}/${m}.linux-loong64-gnu.node"
             echo "==> 产物: modules/${m}/${m}.linux-loong64-gnu.node"
             # 立刻看一眼 DT_NEEDED: 交叉编译最容易出的事就是"静态库没真正静态化",
@@ -1336,16 +1450,28 @@ jobs:
             fi
           done
 
-      # ---------- 5. 构建其余模块（tsdown / wasm，宿主机原生） ----------
+      # ---------- 5. 构建其余模块（wasm，宿主机原生） + plugin-api ----------
       # napi 模块(database/dbus/ui/av3a/window)已在步骤 4 交叉编译完 .node 放进模块
       # 目录, 这里把模块 build 脚本里的 "napi build --platform --release"(会按宿主
-      # x64 构建)替换为跳过, 然后统一跑 build:modules: lifecycle 走 tsdown(x64 原
-      # 生 rolldown), audio-effect 走 cargo + wasm-bindgen(wasm32 目标, 架构无关)。
+      # x64 构建)替换为跳过, 然后跑 build:modules。v0.21.0 的 build:modules 会先按
+      # modules/* 发现模块、再按 platform 选 build:linux 变体, 所以那两个变体也要
+      # 一并 sed 掉(它们的前缀相同, 同一条规则即可); 现在只剩 audio-effect 走
+      # cargo + wasm-bindgen(wasm32 目标, 架构无关)。
       - name: 构建 TS / WASM 模块
         run: |
           set -euo pipefail
           sed -i 's|napi build --platform --release|echo napi-module-prebuilt-for-loong64|' modules/*/package.json
           pnpm run build:modules
+          # 留下来的 build 脚本只剩 audio-effect, 确认它真的跑过(wasm 产物是打包
+          # 时音频链路的必需品, 缺了要到运行时才炸)。
+          test -f modules/audio-effect/dist/audio_effect.js \
+            || { echo "!! audio-effect 的 wasm 产物缺失" >&2; exit 1; }
+
+      # ---------- 5.5. 构建 plugin-api（gui 构建的类型/入口来源） ----------
+      # 上游 CI 的序列是 build:modules -> build:plugin-api -> make; 少了这一步,
+      # 渲染进程解析 @open-orpheus/plugin-api 会拿不到 dist。
+      - name: 构建 plugin-api
+        run: pnpm run build:plugin-api
 
       # ---------- 6. 交叉编译 music-tag-native 并放入 pnpm store ----------
       # music-tag-native(napi-rs, lofty)官方未发布 loong64 二进制;
@@ -1612,6 +1738,10 @@ jobs:
       # 作用: (a) 绕过 @electron/packager 的 loong64 架构白名单校验;
       #       (b) 让 @electron/get 从 darkyzhou 镜像下载 electron loong64 zip。
       # customDir 用 "v${ELECTRON_VERSION}"（release 目录带 v 前缀）。
+      # 注: v0.21.0 的 forge.config.ts 在 packagerConfig 里还有一个条件
+      #     ...(ELECTRON_OFFLINE_BUILD ? { download: { unsafelyDisableChecksums } } : {})
+      #     的展开。本流水线不设那个环境变量, 展开为空, 注入的 download 生效;
+      #     若哪天要开它, 记得把它合进同一份 download(否则会覆盖镜像配置)。
       - name: 注入 Electron 镜像配置
         run: |
           node -e '
@@ -1819,8 +1949,11 @@ jobs:
       # ---------- 11. 产出 tar.gz ----------
       - name: 打包产物 tar.gz
         run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          echo "==> 上游版本: ${VERSION} (electron ${ELECTRON_VERSION} / loong64)"
           cd out
-          tar -czf open-orpheus-linux-loong64.tar.gz open-orpheus-linux-loong64
+          tar -czf "open-orpheus-${VERSION}-linux-loong64.tar.gz" open-orpheus-linux-loong64
           ls -lh
           echo "==> 构建完成: out/open-orpheus-linux-loong64"
 
