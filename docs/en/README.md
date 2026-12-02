@@ -1,4 +1,4 @@
-# Open Orpheus
+<h1><img src="../../assets/icon.svg" width="56" height="56" align="middle" alt="" /> Open Orpheus</h1>
 
 ![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/YUCLing/open-orpheus/release.yml)
 [![codecov](https://codecov.io/github/YUCLing/open-orpheus/graph/badge.svg?token=H00VYAIAWJ)](https://codecov.io/github/YUCLing/open-orpheus)
@@ -7,6 +7,8 @@
 ![GitHub Repo stars](https://img.shields.io/github/stars/YUCLing/open-orpheus)
 
 An open-source implementation of Netease Cloud Music's Orpheus browser host.
+
+[中文版](../../README.md)
 
 Track the project's current dev plans at https://github.com/users/YUCLing/projects/3
 
@@ -26,35 +28,35 @@ What else do you expect! It just provides an environment for the original client
 <details>
 <summary>Main Interface</summary>
 
-![Main Interface](../assets/screenshots/1.png)
+![Main Interface](../../assets/screenshots/1.png)
 
 </details>
 
 <details>
 <summary>Playback Interface</summary>
 
-![Playback Interface](../assets/screenshots/2.png)
+![Playback Interface](../../assets/screenshots/2.png)
 
 </details>
 
 <details>
 <summary>Settings Interface</summary>
 
-![Settings Interface](../assets/screenshots/3.png)
+![Settings Interface](../../assets/screenshots/3.png)
 
 </details>
 
 <details>
 <summary>Mini Player & Desktop Lyrics</summary>
 
-![Mini Player & Desktop Lyrics](../assets/screenshots/4.png)
+![Mini Player & Desktop Lyrics](../../assets/screenshots/4.png)
 
 </details>
 
 <details>
 <summary>Mini Player List</summary>
 
-![Mini Player List](../assets/screenshots/5.png)
+![Mini Player List](../../assets/screenshots/5.png)
 
 </details>
 
@@ -118,9 +120,9 @@ If the automatic download fails, you can manually copy both folders from your of
 
 ## Usage documentation
 
-- [D-Bus services](./DBUS_SERVICES_en.md)
+- [D-Bus services](./DBUS_SERVICES.md)
 - [Logging configuration](./LOGGING.md)
-- [Plugin development](./PLUGIN_DEVELOPMENT_en.md)
+- [Plugin development](./PLUGIN_DEVELOPMENT.md)
 
 ## Disclaimer
 

@@ -1,6 +1,6 @@
 {
   "name": "@open-orpheus/plugin-discord-presence",
-  "version": "0.20.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "author": "枫莹",
@@ -9,10 +9,11 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@discordjs/rpc": "0.2.0-dev.1794009739-5bb74922a",
+    "@discordjs/rpc": "1.0.0-dev.1795564932-32f16f4b6",
     "@open-orpheus/plugin-api": "workspace:*"
   },
   "devDependencies": {
+    "discord-api-types": "^0.38.60",
     "tsdown": "^0.23.7"
   }
 }
