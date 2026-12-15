@@ -58,6 +58,7 @@ jobs:
           filters: |
             node:
               - ".github/actions/toolchain/**"
+              - ".github/actions/binaryen/**"
               - ".github/workflows/changes.yml"
               - ".github/workflows/lint.yml"
               - ".github/workflows/test.yml"
@@ -83,9 +84,11 @@ jobs:
               - "modules/**/tsdown.config.ts"
               - "packages/**"
               - "tools/**"
+              - "packaging/**"
               - "patches/**"
             rust:
               - ".github/actions/toolchain/**"
+              - ".github/actions/binaryen/**"
               - ".github/workflows/changes.yml"
               - ".github/workflows/lint.yml"
               - ".github/workflows/test.yml"
@@ -114,6 +117,7 @@ jobs:
               - "pnpm-workspace.yaml"
             build:
               - ".github/actions/toolchain/**"
+              - ".github/actions/binaryen/**"
               - ".github/workflows/changes.yml"
               - ".github/workflows/ci.yml"
               - ".github/workflows/build.yml"
@@ -131,6 +135,7 @@ jobs:
               - "modules/**"
               - "packages/**"
               - "tools/**"
+              - "packaging/**"
               - "patches/**"
               - "assets/**"
               - "LICENSE"
@@ -148,6 +153,7 @@ jobs:
               - "modules/**"
               - "packages/**"
               - "tools/**"
+              - "packaging/**"
               - "patches/**"
               - "assets/**"
               - "LICENSE"
@@ -165,6 +171,7 @@ jobs:
               - "Cargo.toml"
               - "Cargo.lock"
               - "tools/**"
+              - "packaging/**"
               - "packages/**"
             # The subset that warrants the real sandbox build: dependency-only
             # bumps still generate and lint the manifest, but skip the build.
@@ -174,4 +181,5 @@ jobs:
               - ".github/workflows/flathub.yml"
               - ".github/flatpak-lint-exceptions.json"
               - "tools/**"
+              - "packaging/**"
               - "packages/**"

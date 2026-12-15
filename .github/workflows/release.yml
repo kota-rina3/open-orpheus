@@ -162,7 +162,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          git add package.json packages/plugin-api/package.json tools/packaging/flatpak/metainfo.xml tools/packaging/resources/debian/changelog tools/packaging/resources/rpm.changelog
+          git add package.json packages/plugin-api/package.json packaging/templates/metainfo.xml packaging/templates/changelogs/debian packaging/templates/changelogs/rpm
           git commit -m "chore: bump version to ${VERSION}" -m "[skip ci]"
           git push origin main
 
@@ -225,7 +225,7 @@ jobs:
           mkdir -p release-files
           node --input-type=module <<'JS'
           import { resolve } from "node:path";
-          import { createProjectTarball } from "./tools/packaging/common/archive.ts";
+          import { createProjectTarball } from "./packaging/sources/project.ts";
 
           const version = process.env.VERSION;
           const dest = resolve("release-files", `open-orpheus-${version}-source.tar.gz`);
@@ -287,69 +287,35 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run flathub.yml --ref main
+          VERSION: ${{ inputs.version }}
+        # Dispatched from main: the `release` and `flathub` environments only
+        # allow deployments from that branch. The version input pins the
+        # checkout to tag v<version> inside each workflow.
+        run: gh workflow run flathub.yml --ref main -f "version=${VERSION}"
 
-  publish-sdk:
-    name: Stage plugin API on npm
-    needs: [prepare, build, publish]
-    runs-on: ubuntu-latest
-    environment: release
-    permissions:
-      contents: read
-      # Trusted publishing: npm exchanges this short-lived GitHub OIDC token
-      # for a stage credential. There is no NPM_TOKEN.
-      id-token: write
+      - name: Trigger PPA upload workflow
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        # Dispatched from main: the `release` and `flathub` environments only
+        # allow deployments from that branch. The version input pins the
+        # checkout to tag v<version> inside each workflow.
+        run: gh workflow run ppa.yml --ref main -f "version=${VERSION}"
 
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive
-          ref: ${{ needs.prepare.outputs.commit-sha }}
-          persist-credentials: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: pnpm
-          registry-url: https://registry.npmjs.org
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build plugin API
-        run: pnpm build:plugin-api
-
-      - name: Stage on npm
-        run: |
-          VERSION="$(node -p "require('./packages/plugin-api/package.json').version")"
-          if pnpm view "@open-orpheus/plugin-api@$VERSION" version >/dev/null 2>&1; then
-            echo "@open-orpheus/plugin-api@$VERSION is already published; skipping"
-            exit 0
-          fi
-
-          cd packages/plugin-api
-          pnpm stage publish --provenance --access public --ignore-scripts --no-git-checks
-
-          {
-            echo "### Plugin API staged for approval"
-            echo ""
-            echo "\`@open-orpheus/plugin-api@$VERSION\` is in npm's staged queue and is not installable yet."
-            echo "Approve it with 2FA from npmjs.com → the package → Staged versions, or locally:"
-            echo ""
-            echo '```sh'
-            echo "pnpm stage list"
-            echo "pnpm stage approve <stage-id>"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Trigger npm staging workflow
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        # Dispatched from main: the `release` and `flathub` environments only
+        # allow deployments from that branch. The version input pins the
+        # checkout to tag v<version> inside each workflow.
+        run: gh workflow run npm.yml --ref main -f "version=${VERSION}"
 
   cleanup:
     name: Clean up draft release on failure
-    needs: [prepare, build, publish, publish-sdk]
+    needs: [prepare, build, publish]
     if: failure() || cancelled()
     runs-on: ubuntu-latest
     environment:
